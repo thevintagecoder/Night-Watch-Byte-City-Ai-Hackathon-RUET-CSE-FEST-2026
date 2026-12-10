@@ -1,4 +1,4 @@
-"""Compile a whole ruleset: parser first, LLM fallback, validate, cache by text.
+"""Compile a whole ruleset with the deterministic parser: validate, cache by text.
 
 Scoring note: a 422 is never the expected answer and throws away the whole
 ruleset. So a rule we cannot compile is dropped (logged) and the ruleset is
@@ -8,7 +8,6 @@ import json
 import logging
 
 from .features import KNOWN_FACTS
-from .llm_fallback import llm_compile
 from .parser import parse_rule, UNDEFINED
 
 log = logging.getLogger("nightwatch.compiler")
@@ -61,15 +60,11 @@ async def compile_text(text):
     if text in _cache:
         return _cache[text]
     r = parse_rule(text)
-    source = "parser"
-    if not (r and valid_compiled(r)):
-        r = await llm_compile(text)
-        source = "llm"
     if r and valid_compiled(r):
         r["then"]["freeze"] = bool(r["then"].get("freeze")) and r["then"]["decision"] == "DECLINE"
         _clean_facts(r["when"])
         _cache[text] = r
-        log.info("compiled via %s: %s", source, json.dumps(r))
+        log.info("compiled: %s", json.dumps(r))
         return r
     log.warning("COULD NOT COMPILE rule text: %s", text)
     return None

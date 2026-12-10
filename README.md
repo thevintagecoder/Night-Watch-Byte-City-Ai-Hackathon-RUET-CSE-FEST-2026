@@ -17,7 +17,6 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 ## Deploy (any host, ONE worker, always-on)
 - Docker: `docker build -t nightwatch . && docker run -p 8000:8000 nightwatch`
 - Render / Railway: start command `uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1`
-- Optional: set `ANTHROPIC_API_KEY` to enable the LLM fallback for rule texts the parser can't read.
 - Never run more than one worker or replica (state is in memory). Don't restart during the 48 h evaluation.
 
 ## How it works (per event)
@@ -25,7 +24,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 2. `session.py`: dedup (stored answers, 409 PAYLOAD_MISMATCH / STALE_SEQ) + reorder buffer with gap timeout
 3. `pipeline.py`: dispatch → money in → frozen → funds → facts → rules → hold capacity → freeze → ledger
 4. `parser.py`: English rule → condition tree (outcome regex, grouping words, signature match against the keyword table)
-5. `llm_fallback.py`: only for rules the parser refuses; `compiler.py` validates and caches by text
+5. `compiler.py`: validates each parsed rule and caches by text (parser only, no LLM)
 6. `features.py`: all built-ins and f.* features, computed from the night's history on demand
 7. `rules.py`: strict-type operators, missing → false, priority/stop/default
 

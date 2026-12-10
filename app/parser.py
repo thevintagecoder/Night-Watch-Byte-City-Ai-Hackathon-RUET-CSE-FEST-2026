@@ -46,7 +46,18 @@ class Masked:
         t = re.sub(r"\bor less\b", "or_less", t)
         t = re.sub(r"\bmissing or null\b", "missing_or_null", t)
         t = re.sub(r"\bnull or missing\b", "missing_or_null", t)
-        self.text = re.sub(r"\s+", " ", t).strip()
+        t = re.sub(r"\s+", " ", t).strip()
+        t = re.sub(r"(empty list of (?:values|conditions))\s*,\s*(which is (?:never|always) true)", r"\1 \2", t)
+        t = re.sub(r"(contains? any of (?:these|the following)),\s*(ignoring case)", r"\1 \2", t)
+        t = re.sub(r",\s*(including this one|this one included|including the current one)", r" \1", t)
+        self.lists = []
+        V = r"(?:qq\d+qq|-?\d+|true|false|null)"
+
+        def lst(m):
+            self.lists.append(m.group(2))
+            return f"{m.group(1)} ll{len(self.lists) - 1}ll"
+        t = re.sub(r"(\b(?:one|none) of(?: these| the following)?:?|contains? any of (?:these|the following),? (?:ignoring case)?:?)\s*(" + V + r"(?:\s*(?:,\s*(?:and|or)\s+|,\s*|\s+(?:and|or)\s+)" + V + r")*)", lst, t)
+        self.text = t
 
     def expand_parens(self, s):
         return re.sub(r"pp(\d+)pp", lambda m: "(" + self.parens[int(m.group(1))].lower() + ")", s)
@@ -130,10 +141,13 @@ def parse_value(s, mk):
 
 
 def parse_list(s, mk):
+    s = re.sub(r"ll(\d+)ll", lambda m: mk.lists[int(m.group(1))], s)
     s = s.strip().strip(".:; ")
     s = re.sub(r"^(these|the following|this)\s*:?\s*", "", s)
     if re.search(r"empty list", s):
         return []
+    if not s:
+        return None
     parts = re.split(r",\s*(?:and|or)\s+|,\s*|\s+(?:and|or)\s+", s)
     out = []
     for p in parts:
@@ -201,7 +215,7 @@ def feature_signature(s):
     elif re.search(r"\b(memo|note|method|new device)\b", s) and re.search(r"\b(latest|last|most recent|previous)\b", s) \
             and not re.search(r"minutes", s):
         m = "last"
-    elif re.search(r"\bago\b|minutes since|minutes (have|has) (passed|gone by|elapsed)|since (the|their|its|that) (latest|last|most recent)|how long", s):
+    elif re.search(r"\bago\b|minutes since|minutes (that )?(have |has )?(passed|gone by|elapsed)|since (the|their|its|that) (latest|last|most recent)|how long", s):
         m = "since"
     elif re.search(r"number of|how many|\btimes\b|\bcount\b|\b(made|sent|had|has|have|did)\b.*\d+|\d+ or_more|at least \d+|more than \d+", s):
         m = "count"
@@ -294,7 +308,8 @@ def simple_fact(s):
         return "counterparty.confirmed_fraud"
     if re.search(r"first paid|first sent|first payment to", s) and re.search(r"days", s):
         return "counterparty.first_seen_days"
-    if re.search(r"never (paid|sent)|new payee|payee is new|is a new payee|paid before|first time|not paid before|hasn't paid|has not paid", s):
+    if re.search(r"never (paid|sent)|new payee|payee is new|is a new payee|paid before|first time|not paid before|hasn't paid|has not paid", s) \
+            and not re.search(r"\b(total|sum|number of|largest|how many|\d+ minutes)\b", s):
         return "counterparty.is_new"
     if re.search(r"beneficiar|(added|saved) (this|that|the) (payee|account)", s) and re.search(r"minutes", s):
         return "counterparty.mins_since_beneficiary_add"
@@ -306,9 +321,9 @@ def simple_fact(s):
         if re.search(r"qq\d+qq", s):
             return "event.customer.home_geo"
         return "txn.geo_is_home"
-    if re.search(r"account (was |has been |is )?(opened|open)|account age|age of the account|days old", s):
+    if re.search(r"account (was |has been |is )?(opened|open)|account age|account's age|age of the account|days old", s):
         return "event.customer.account_age_days"
-    if re.search(r"last active|inactive|last activity|since .* last (active|used)", s):
+    if re.search(r"last active|inactive|last activity|since .* last (active|used)|(hasn't|has not|haven't|have not|wasn't|was not) been active", s):
         return "event.customer.last_active_days"
     if re.search(r"\bmemo\b|\bnote\b", s):
         return "event.memo"
@@ -346,7 +361,7 @@ def simple_fact(s):
         return "event.device_id"
     if re.search(r"customer('s)? id|customer identifier", s):
         return "event.customer.id"
-    if re.search(r"\b(amount|taka)\b", s):
+    if re.search(r"\bamount\b", s):
         return "event.amount"
     if re.search(r"\b(city|district|place|location|geo|made from|made in|where)\b", s):
         return "event.geo"
@@ -369,16 +384,21 @@ def enum_value(fact, s):
 
 # ---------------------------------------------------------------- leaves
 CMP = [
-    (r"\bno more than (-?\d+)", "lte"), (r"\bat most (-?\d+)", "lte"),
-    (r"\bat least (-?\d+)", "gte"),
-    (r"\bmore than (-?\d+)", "gt"), (r"\bless than (-?\d+)", "lt"), (r"\bfewer than (-?\d+)", "lt"),
+    (r"\bno more than (?:the number )?(-?\d+)", "lte"), (r"\bat most (?:the number )?(-?\d+)", "lte"),
+    (r"\bat least (?:the number )?(-?\d+)", "gte"),
+    (r"\bmore than (?:the number )?(-?\d+)", "gt"), (r"\bless than (?:the number )?(-?\d+)", "lt"), (r"\bfewer than (?:the number )?(-?\d+)", "lt"),
     (r"(-?\d+)(?:\s+[a-z\-']+){0,3}?\s+or_more", "gte"),
     (r"(-?\d+)(?:\s+[a-z\-']+){0,3}?\s+or_less", "lte"),
 ]
 
 
+PERMISSIVE = [False]
+
+
 def finish(fact, op, value):
     if fact is None:
+        if PERMISSIVE[0]:
+            return {"fact": UNDEFINED, "op": op, "value": value}
         return None
     if fact != UNDEFINED and fact not in KNOWN_FACTS:
         return None
@@ -400,6 +420,18 @@ def identify_fact(s, mk):
 
 
 def parse_leaf(s, mk):
+    s = s.strip().strip(",.;: ")
+    if "," in s or ";" in s:
+        # a comma inside one condition is fine ("the amount, in percent of ..., is 60"),
+        # but if any comma part is a complete condition on its own, this is a list, not a leaf
+        parts = [x for x in re.split(r"[,;]", s) if x.strip()]
+        if any(_leaf(x, mk) for x in parts):
+            return None
+        s = re.sub(r"\s*[,;]\s*", " ", s)
+    return _leaf(s, mk)
+
+
+def _leaf(s, mk):
     s = s.strip().strip(",.;: ")
     s = re.sub(r"^(on top of (both of )?(that|those|these|this)|also|in addition|additionally|and|plus|as well as)\s*,?\s*", "", s)
     if not s:
@@ -445,7 +477,7 @@ def parse_leaf(s, mk):
                 return None
         return finish(fact, "neq", v)
     # numeric comparisons
-    if not re.search(r"\baged?\b", s):
+    if not re.search(r"\baged\b|\bage band\b", s):
         for pat, op in CMP:
             m = re.search(pat, s)
             if m:
@@ -456,11 +488,16 @@ def parse_leaf(s, mk):
                 fact = identify_fact(rest + " " + span_words + (" " + "count" if re.search(r"\btimes\b", m.group(0)) else ""), mk)
                 return finish(fact, op, val)
     # explicit equality: "... is X" / "equals X" / "is equal to X"
-    m = re.search(r"\b(?:is equal to|equals|is|was|are)\s+((?:the (?:number|string) )?(?:qq\d+qq|-?\d+|true|false|null))\s*$", s)
+    m = re.search(r"\b(?:is equal to|equals|is|was|are|sells)\s+((?:the (?:number|string) )?(?:qq\d+qq|-?\d+|true|false|null))\s*$", s)
     if m:
         ok, v = parse_value(m.group(1), mk)
         if ok:
-            return finish(identify_fact(s[:m.start()], mk), "eq", v)
+            fact = identify_fact(s[:m.start()], mk)
+            if fact == "txn.geo_is_home" and isinstance(v, str):
+                fact = "event.customer.home_geo"
+            if re.search(r"\bsells\b", m.group(0)):
+                fact = "event.merchant.category"
+            return finish(fact, "eq", v)
     # enum words in plain language
     exp = mk.expand_parens(s)
     fact = simple_fact(exp)
@@ -498,6 +535,36 @@ def list_items(rest):
     return [p for p in (x.strip() for x in parts) if p]
 
 
+def split_parse(rest, mk, allow_whole=True):
+    """Split a list into items so that EVERY item parses; prefer more items.
+    A comma inside one condition then can't silently create two conditions
+    unless both halves are themselves complete conditions."""
+    strong = _split_dp(re.split(r"(,\s*(?:and|or)\s+|;\s*(?:and|or)?\s*)", rest.strip()), mk, allow_whole)
+    if strong and len(strong) > 1:
+        return strong
+    weak = _split_dp(re.split(r"(,\s*(?:and|or)\s+|;\s*(?:and|or)?\s*|,\s+)", rest.strip()), mk, allow_whole)
+    return weak or strong
+
+
+def _split_dp(toks, mk, allow_whole):
+    pieces, seps = toks[0::2], toks[1::2]
+    n = len(pieces)
+    best = {0: []}
+    for i in range(1, n + 1):
+        for j in range(i - 1, -1, -1):
+            if j not in best or (not allow_whole and j == 0 and i == n):
+                continue
+            text = pieces[j]
+            for k in range(j, i - 1):
+                text += seps[k] + pieces[k + 1]
+            c = parse_cond(text, mk)
+            if c is not None:
+                cand = best[j] + [c]
+                if i not in best or len(cand) > len(best[i]):
+                    best[i] = cand
+    return best.get(n)
+
+
 def parse_cond(s, mk):
     s = s.strip().strip(",.;: ")
     s = re.sub(r"^(on top of (both of )?(that|those|these|this)|also|in addition|additionally|and|plus)\s*,?\s*", "", s).strip()
@@ -507,10 +574,12 @@ def parse_cond(s, mk):
         return {"all": []} if s.startswith("all") else {"any": []}
     m = re.match(r"^(?:all of these(?: conditions)?(?: are (?:met|true))?|all (?:the )?(?:\w+ )?(?:things|conditions) (?:below |are )?(?:met|true)?|(?:two|three|four|five|six|\d+) things(?: come together| are (?:all )?true| hold| happen(?: together)?| at once)?|each of these)\s*:\s*(.*)$", s)
     if m:
-        return parse_items(list_items(m.group(1)), mk, "all")
+        items = split_parse(m.group(1), mk)
+        return {"all": items} if items else None
     m = re.match(r"^(?:any one of these|any of these|at least one of these|one of these(?: things)?|any one of (?:the )?(?:following|\w+ things))(?: is true| holds| happens)?\s*:\s*(.*)$", s)
     if m:
-        return parse_items(list_items(m.group(1)), mk, "any")
+        items = split_parse(m.group(1), mk)
+        return {"any": items} if items else None
     m = re.match(r"^it(?: is|'s) not the case that\s+(.*)$", s)
     if m:
         inner = parse_cond(m.group(1), mk)
@@ -530,14 +599,12 @@ def parse_cond(s, mk):
             if ca and cb:
                 return {"any": [ca, cb]}
     # top-level comma list, joined by "and" or "or"
-    if "," in s:
-        joiner = re.findall(r",\s*(and|or)\s+", s)
-        kind = "any" if joiner and all(j == "or" for j in joiner) else "all"
-        items = list_items(s)
-        if len(items) > 1:
-            r = parse_items(items, mk, kind)
-            if r:
-                return r
+    if re.search(r"[,;]\s*(and|or)\s+", s):
+        joiner = re.findall(r"[,;]\s*(and|or)\s+", s)
+        kind = "any" if all(j == "or" for j in joiner) else "all"
+        items = split_parse(s, mk, allow_whole=False)
+        if items and len(items) > 1:
+            return {kind: items}
     # binary "A and B" / "A or B" (only if both halves parse), else one leaf
     for sep, kind in ((r"\s+and\s+", "all"), (r"\s+or\s+", "any")):
         for mm in re.finditer(sep, s):
@@ -555,7 +622,15 @@ def parse_rule(text):
         if not out:
             return None
         then, stop = out
-        cond = parse_cond(condition_text(mk.text), mk)
+        ctext = condition_text(mk.text)
+        cond = parse_cond(ctext, mk)
+        if not cond:
+            # last resort: a subject the keyword table doesn't define is a missing fact (§1.6 item 5)
+            PERMISSIVE[0] = True
+            try:
+                cond = parse_cond(ctext, mk)
+            finally:
+                PERMISSIVE[0] = False
         if not cond:
             return None
         return {"when": cond, "then": then, "stop": stop}

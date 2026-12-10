@@ -84,3 +84,28 @@ def test_paraphrase(text, when, then, stop):
     assert got["when"] == when
     assert got["then"] == then
     assert got["stop"] == stop
+
+
+# ---------------------------------------------------------------- big sets
+from tests import holdout, paraphrases
+
+
+def test_night0_rewordings_all_exact():
+    ok, refused, wrong = paraphrases.report(paraphrases.night0_cases(), show=0)
+    assert (refused, wrong) == (0, 0)
+
+
+def test_generated_paraphrases_never_wrong():
+    ok, refused, wrong = paraphrases.report(paraphrases.generate(), show=0)
+    assert wrong == 0
+    assert ok >= 0.98 * (ok + refused + wrong)
+
+
+def test_generated_other_seed_never_wrong():
+    ok, refused, wrong = paraphrases.report(paraphrases.generate(n=1500, seed=2027), show=0)
+    assert wrong == 0
+
+
+def test_holdout_no_refusals():
+    ok, refused, wrong = holdout.run()
+    assert refused == 0 and wrong <= 1   # the 1 is segment in ["ELDERLY"] vs eq: same behaviour
