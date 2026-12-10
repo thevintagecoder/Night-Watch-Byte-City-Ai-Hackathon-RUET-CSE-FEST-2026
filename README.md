@@ -2,6 +2,27 @@
 
 One HTTP service: `GET /health` and `POST /decide`.
 
+## Live deployment
+**Base URL:** https://night-watch-byte-city-ai-hackathon.onrender.com
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /health` | returns `{"status":"ok"}` |
+| `POST /decide` | one event in, one decision out (Problem Statement §7–8) |
+
+```bash
+curl https://night-watch-byte-city-ai-hackathon.onrender.com/health
+.venv/bin/python -m tests.replay https://night-watch-byte-city-ai-hackathon.onrender.com tests/data/Night_Watch_Night_0.json --session CHECK-1
+```
+
+Checked against the live URL on 10 Dec 2026:
+- Night 0 replay: 7/7 responses exact, including the out-of-order wave; a second replay of the same session returns the stored answers (idempotency)
+- 20 nights replayed concurrently: all correct, 1.5 s total
+- Error codes: `400 MALFORMED_JSON`, `400 UNKNOWN_SESSION`
+- `GET /health` round trip: about 0.11 s
+
+Hosted on Render (Docker, from this repository, single instance). The free plan sleeps after 15 idle minutes and waking takes longer than the grader's 8 s limit, so keep `/health` pinged during the evaluation window (10–12 Dec 2026).
+
 ## Run locally
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
@@ -10,7 +31,9 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 
 ## Test
 ```bash
-.venv/bin/python -m pytest -q                                   # engine + parser tests
+.venv/bin/python -m pytest -q                                   # engine + parser tests (44)
+.venv/bin/python -m tests.paraphrases                           # parser vs ~1900 generated rewordings
+.venv/bin/python -m tests.holdout                               # parser vs untuned wordings
 .venv/bin/python -m tests.replay http://127.0.0.1:8000 tests/data/Night_Watch_Night_0.json
 ```
 
