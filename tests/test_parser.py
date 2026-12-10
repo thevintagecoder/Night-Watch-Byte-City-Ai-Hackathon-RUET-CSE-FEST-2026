@@ -72,6 +72,31 @@ CASES = [
      L("counterparty.is_new", "eq", 1), {"decision": "DECLINE", "reason": "MULE_ACTIVITY", "freeze": False}, False),
     ("If the hour of the transaction is one of 0, 1, 2 or 3 and the place it was made is not the customer's home, hold it for the analysts as an account takeover, and keep checking the rest.",
      None, None, None),  # "is not the customer's home" -> implicit false boolean; accept either parse or refusal
+    # --- judge-review regressions
+    ('If the device the customer most recently changed to is not equal to "D-1", decline it as an account takeover and keep checking the rest.',
+     L("f.new_device", "neq", "D-1"), {"decision": "DECLINE", "reason": "ACCOUNT_TAKEOVER", "freeze": False}, False),
+    ('If the device moved to in the customer\'s latest device change is something other than "D-1", decline it as an account takeover and keep checking the rest.',
+     L("f.new_device", "neq", "D-1"), {"decision": "DECLINE", "reason": "ACCOUNT_TAKEOVER", "freeze": False}, False),
+    ("If 2 or more different accounts sent transfers to the same payee account in the 60 minutes before this event, not counting this one, hold it as mule activity and keep checking the rest.",
+     L("f.payers_60m", "gte", 2), {"decision": "HOLD", "reason": "MULE_ACTIVITY", "freeze": False}, False),
+    ('If the transfer is sent by one of these rails: "NPSB", "BEFTN", hold it as mule activity and keep checking the rest.',
+     L("event.rail", "in", ["NPSB", "BEFTN"]), {"decision": "HOLD", "reason": "MULE_ACTIVITY", "freeze": False}, False),
+    ('If the bill is for the category "GAS", approve it with no fraud reason and keep checking the rest.',
+     L("event.biller_category", "eq", "GAS"), {"decision": "APPROVE", "reason": "NONE", "freeze": False}, False),
+    ('If it is not the case that the customer is one of these: "STUDENT", "GENERAL", hold it as mule activity and keep checking the rest.',
+     {"not": L("event.customer.segment", "in", ["STUDENT", "GENERAL"])}, {"decision": "HOLD", "reason": "MULE_ACTIVITY", "freeze": False}, False),
+    ("If the date the customer first paid this payee equals null, hold it as mule activity and keep checking the rest.",
+     L("event.counterparty.first_seen", "eq", None), {"decision": "HOLD", "reason": "MULE_ACTIVITY", "freeze": False}, False),
+    ("If the customer's latest device change was 20 minutes ago or less, decline it as an account takeover and keep checking the rest.",
+     L("f.mins_since_device_change", "lte", 20), {"decision": "DECLINE", "reason": "ACCOUNT_TAKEOVER", "freeze": False}, False),
+    # explicit exclusion on a feature that only exists in "including this one" form -> undefined (missing)
+    ("If the number of different agents that paid MFS cash-outs from the same account in the 90 minutes before this event, not counting this one, is 3 or more, hold it as mule activity and keep checking the rest.",
+     L("x.undefined", "gte", 3), {"decision": "HOLD", "reason": "MULE_ACTIVITY", "freeze": False}, False),
+    ("If the number of different accounts that sent transfers to this payee in the 15 minutes before this one, excluding this one, is 3 or more, hold it as mule activity and keep checking the rest.",
+     L("x.undefined", "gte", 3), {"decision": "HOLD", "reason": "MULE_ACTIVITY", "freeze": False}, False),
+    # ...but where an excluding twin exists, exclusion still picks it
+    ("If the number of different accounts that sent transfers to this payee in the 60 minutes before this one, not counting this one, is 2 or more, hold it as mule activity and keep checking the rest.",
+     L("f.payers_60m", "gte", 2), {"decision": "HOLD", "reason": "MULE_ACTIVITY", "freeze": False}, False),
 ]
 
 

@@ -1,7 +1,7 @@
 """Deterministic English -> compiled rule parser (Rule Language §1.7).
 
 parse_rule(text) returns {"when", "then", "stop"} or None when unsure.
-"None" means: hand this rule to the LLM fallback."""
+"None" means the rule is dropped by the compiler (logged); the ruleset is still ACKed."""
 import re
 
 from .features import FEATURES, KNOWN_FACTS
@@ -22,6 +22,10 @@ REASONS = [
 def normalize(text):
     t = text.replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
     return re.sub(r"\s+", " ", t).strip()
+
+
+EXCL = (r"not counting (?:this|the current) (?:one|event)|(?:this|the current) (?:one|event) (?:does not|doesn't|is not|isn't) (?:count|counted|included)"
+        r"|excluding (?:this|the current) (?:one|event)|without counting (?:this|the current) (?:one|event)|leaving (?:this|the current) (?:one|event) out")
 
 
 class Masked:
@@ -49,14 +53,14 @@ class Masked:
         t = re.sub(r"\s+", " ", t).strip()
         t = re.sub(r"(empty list of (?:values|conditions))\s*,\s*(which is (?:never|always) true)", r"\1 \2", t)
         t = re.sub(r"(contains? any of (?:these|the following)),\s*(ignoring case)", r"\1 \2", t)
-        t = re.sub(r",\s*(including this one|this one included|including the current one)", r" \1", t)
+        t = re.sub(r",\s*(including this one|this one included|including the current one|" + EXCL + r")", r" \1", t)
         self.lists = []
         V = r"(?:qq\d+qq|-?\d+|true|false|null)"
 
         def lst(m):
             self.lists.append(m.group(2))
             return f"{m.group(1)} ll{len(self.lists) - 1}ll"
-        t = re.sub(r"(\b(?:one|none) of(?: these| the following)?:?|contains? any of (?:these|the following),? (?:ignoring case)?:?)\s*(" + V + r"(?:\s*(?:,\s*(?:and|or)\s+|,\s*|\s+(?:and|or)\s+)" + V + r")*)", lst, t)
+        t = re.sub(r"(\b(?:one|none) of(?: these| the following)?(?: [a-z][a-z ]{0,20}?)?:|\b(?:one|none) of(?: these| the following)?:?|contains? any of (?:these|the following),? (?:ignoring case)?:?)\s*(" + V + r"(?:\s*(?:,\s*(?:and|or)\s+|,\s*|\s+(?:and|or)\s+)" + V + r")*)", lst, t)
         self.text = t
 
     def expand_parens(self, s):
@@ -229,7 +233,8 @@ def feature_signature(s):
         m = "count"          # "3 or more card payments ... in the 10 minutes before"
         sig["measure"] = m
     sig["window"] = int(w.group(1)) if w and m not in ("since", "last") else None
-    sig["inc"] = bool(re.search(r"including (this|the current)|(this|the current) (one|event|payment|transfer|cash-?out|transaction)( also)? (counts|included|counted)|counting this|as well as this|this one included|plus this one|with this one", s))
+    sig["excl"] = bool(re.search(EXCL, s))
+    sig["inc"] = not sig["excl"] and bool(re.search(r"including (this|the current)|(this|the current) (one|event|payment|transfer|cash-?out|transaction)( also)? (counts|included|counted)|counting this|as well as this|this one included|plus this one|with this one", s))
     # distinct field
     field = None
     if m == "distinct":
@@ -295,6 +300,10 @@ def match_feature(sig):
     # sanity: a stated filter must fit
     if sig["filter"] and f["filter"] != sig["filter"] and not (sig["filter"] == "failed" and f["filter"] is None):
         return None
+    # the text explicitly leaves the current event out, but the only feature that fits
+    # counts it: no keyword of the table fits -> the fact is undefined (missing), §1.6 item 5
+    if sig.get("excl") and f["inc"]:
+        return UNDEFINED
     return n
 
 
@@ -308,6 +317,8 @@ def simple_fact(s):
         return "counterparty.confirmed_fraud"
     if re.search(r"first paid|first sent|first payment to", s) and re.search(r"days", s):
         return "counterparty.first_seen_days"
+    if re.search(r"first paid|first sent|first payment to", s) and re.search(r"\bdate\b", s):
+        return "event.counterparty.first_seen"
     if re.search(r"never (paid|sent)|new payee|payee is new|is a new payee|paid before|first time|not paid before|hasn't paid|has not paid", s) \
             and not re.search(r"\b(total|sum|number of|largest|how many|\d+ minutes)\b", s):
         return "counterparty.is_new"
@@ -370,6 +381,22 @@ def simple_fact(s):
     return None
 
 
+ENUM_SETS = {
+    "event.rail": {"NPSB", "BEFTN", "RTGS", "INTERNAL"},
+    "event.customer.segment": {"STUDENT", "SALARIED", "BUSINESS", "ELDERLY", "EXPAT_FAMILY", "GENERAL"},
+    "event.customer.age_band": {"18-25", "26-35", "36-45", "46-59", "60+"},
+    "event.entry_mode": {"ONLINE", "POS"},
+}
+
+
+def enum_fact_of(vals):
+    """A list of published enum values names its own field (only when no phrase did)."""
+    if not vals or not all(isinstance(v, str) for v in vals):
+        return None
+    hits = [f for f, vs in ENUM_SETS.items() if set(vals) <= vs]
+    return hits[0] if len(hits) == 1 else None
+
+
 def enum_value(fact, s):
     if fact == "event.customer.age_band":
         for pat, v in AGE.items():
@@ -405,8 +432,14 @@ def finish(fact, op, value):
     return {"fact": fact, "op": op, "value": value}
 
 
+NEW_DEVICE = re.compile(r"(?:device|phone)\b.*\b(?:changed|moved|switched|swapped) (?:over )?to\b|\bnew (?:device|phone)\b|(?:device|phone) (?:they|the customer) (?:\w+ )?(?:changed|moved|switched) to")
+
+
 def identify_fact(s, mk):
     exp = mk.expand_parens(s)
+    if NEW_DEVICE.search(exp) and re.search(r"\b(latest|last|most recent(ly)?|recently|previous)\b", exp) \
+            and not re.search(r"\bminutes?\b|\bago\b", exp):
+        return "f.new_device"
     sig = feature_signature(exp)
     if sig["measure"] and sig["kinds"] and (sig["window"] or sig["measure"] in ("since", "last")):
         f = match_feature(sig)
@@ -450,11 +483,14 @@ def _leaf(s, mk):
             return None
         return finish(identify_fact(s[:m.start()], mk), "contains_any", vals)
     # in / not_in
-    m = re.search(r"\b(?:is|are|was) (one|none) of (?:these|the following)?\s*:?\s*(.*)$", s)
+    # "is one of these: ...", "is sent by one of these rails: ...", "is none of the following:"
+    m = re.search(r"\b(?:is|are|was)((?: [a-z']+){0,3}?) (one|none) of(?: these| the following)?((?: [a-z][a-z-]*){1,3}(?=\s*:))?\s*:?\s*(.*)$", s)
     if m:
-        op = "in" if m.group(1) == "one" else "not_in"
-        rest = m.group(2)
-        fact = identify_fact(s[:m.start()], mk)
+        op = "in" if m.group(2) == "one" else "not_in"
+        rest = m.group(4)
+        fact = identify_fact(s[:m.start()] + " " + m.group(1) + " " + (m.group(3) or ""), mk)
+        if fact is None:
+            fact = identify_fact(s[:m.start()], mk)
         if "empty list" in rest:
             return finish(fact, op, [])
         vals = parse_list(rest, mk)
@@ -465,6 +501,8 @@ def _leaf(s, mk):
             vals = [enum_value(fact, w) for w in words]
             if any(v is None for v in vals):
                 return None
+        if fact is None:
+            fact = enum_fact_of(vals)
         return finish(fact, op, vals)
     # neq
     m = re.search(r"\b(?:is|was) (?:not equal to|something other than|anything other than|different from)\s+(.*)$", s)
@@ -488,11 +526,11 @@ def _leaf(s, mk):
                 fact = identify_fact(rest + " " + span_words + (" " + "count" if re.search(r"\btimes\b", m.group(0)) else ""), mk)
                 return finish(fact, op, val)
     # explicit equality: "... is X" / "equals X" / "is equal to X"
-    m = re.search(r"\b(?:is equal to|equals|is|was|are|sells)\s+((?:the (?:number|string) )?(?:qq\d+qq|-?\d+|true|false|null))\s*$", s)
+    m = re.search(r"\b(?:is equal to|equals|is|was|are|sells)((?: (?:for|in|from|of|under) (?:the |a )?(?:category|kind|type|class)(?: of)?)?)\s+((?:the (?:number|string) )?(?:qq\d+qq|-?\d+|true|false|null))\s*$", s)
     if m:
-        ok, v = parse_value(m.group(1), mk)
+        ok, v = parse_value(m.group(2), mk)
         if ok:
-            fact = identify_fact(s[:m.start()], mk)
+            fact = identify_fact(s[:m.start()] + m.group(1), mk) if m.group(1) else identify_fact(s[:m.start()], mk)
             if fact == "txn.geo_is_home" and isinstance(v, str):
                 fact = "event.customer.home_geo"
             if re.search(r"\bsells\b", m.group(0)):
