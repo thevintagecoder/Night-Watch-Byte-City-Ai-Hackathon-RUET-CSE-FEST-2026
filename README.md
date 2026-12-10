@@ -21,7 +21,9 @@ Checked against the live URL on 10 Dec 2026:
 - Error codes: `400 MALFORMED_JSON`, `400 UNKNOWN_SESSION`
 - `GET /health` round trip: about 0.11 s
 
-Hosted on Render (Docker, from this repository, single instance). The free plan sleeps after 15 idle minutes and waking takes longer than the grader's 8 s limit, so keep `/health` pinged during the evaluation window (10–12 Dec 2026).
+Hosted on Render (Docker, from this repository, single instance). The free plan sleeps after 15 idle minutes and waking takes longer than the grader's 8 s limit, so `/health` is kept pinged during the evaluation window (10–12 Dec 2026) by the
+[`keep-alive` GitHub Actions workflow](.github/workflows/keepalive.yml): a ping every 4 minutes,
+a fresh run every 30 minutes, stopping by itself after 12 Dec 2026, 17:00 UTC.
 
 ## Run locally
 ```bash
